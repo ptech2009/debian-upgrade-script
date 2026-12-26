@@ -1,7 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="1.0.6"
+VERSION="1.0.7"
+TARGET_VERSION="${TARGET_VERSION:-auto}"
+umask 077
 
 # ========= Defaults / Flags =========
 AUTO_REBOOT=false
@@ -9,7 +11,7 @@ ASSUME_YES=false
 KEEP_FOREIGN_PACKAGES=false
 KEEP_EXTERNAL_REPOS=false
 PRESERVE_NETWORK=true
-DO_XRDP_FIX=true
+DO_XRDP_FIX=false
 DRY_RUN=false
 
 export DEBIAN_FRONTEND=noninteractive
@@ -18,10 +20,11 @@ LANGUAGE="de"
 
 # ========= Language Select =========
 select_language() {
+  if $ASSUME_YES || [[ ! -t 0 ]]; then return 0; fi
   echo "Please select your language / Bitte wählen Sie Ihre Sprache:"
   echo "1) English"
   echo "2) Deutsch"
-  read -p "Selection [1-2]: " LANG_CHOICE
+  read -rp "Selection [1-2]: " LANG_CHOICE
   case "${LANG_CHOICE:-2}" in
     1) LANGUAGE="en" ;;
     *) LANGUAGE="de" ;;
@@ -33,11 +36,11 @@ set_language_strings() {
     T_USAGE="Usage: $0 [options]"
     T_OPTIONS="Options:"
     T_AR="--auto-reboot                Automatically reboot after upgrade"
-    T_AY="--assume-yes, --non-interactive  Automatically answer 'Yes' to prompts"
+    T_AY="--assume-yes, --non-interactive  Accept package and source prompts (no automatic reboot)"
     T_KFP="--keep-foreign-packages      Keep foreign packages"
     T_KER="--keep-external-repos        Keep external repositories"
     T_NPN="--no-preserve-network        Do NOT preserve/restore network settings"
-    T_SXF="--skip-xrdp-fix              Skip optional xrdp/KDE fix"
+    T_SXF="--xrdp-fix                   Opt in to xrdp/KDE setup"
     T_DRY="--dry-run                    Do not modify system, only show actions"
     T_HELP="-h, --help                   Show this help"
     T_ERR="Error"
@@ -61,7 +64,6 @@ set_language_strings() {
     T_SPACE_OK="Available space:"
     T_PENDING="Checking for pending configuration changes..."
     T_PENDING_FOUND="Pending configuration changes found:"
-    T_RESOLVE_PENDING="Resolving pending configuration changes..."
     T_NO_PENDING="No pending configuration changes found."
     T_CUR_VER="Current Debian codename:"
     T_TGT_VER="Target Debian codename:"
@@ -70,8 +72,8 @@ set_language_strings() {
     T_TO="to"
     T_CONN="Checking reachability of Debian servers..."
     T_CONN_OK="Debian servers reachable."
-    T_TGT_INVALID="The Debian version '$TARGET_VERSION' is not valid/available."
-    T_TGT_VALID="Debian version '$TARGET_VERSION' seems valid."
+    T_TGT_INVALID="Invalid or unavailable Debian target."
+    T_TGT_VALID="Valid Debian target."
     T_BKP_SOURCES="Backing up APT sources..."
     T_BKP_DONE="Backup completed at:"
     T_UPDATE_SYS="Updating current system and fixing package issues..."
@@ -95,11 +97,11 @@ set_language_strings() {
     T_USAGE="Verwendung: $0 [Optionen]"
     T_OPTIONS="Optionen:"
     T_AR="--auto-reboot                Neustart nach dem Upgrade automatisch durchführen"
-    T_AY="--assume-yes, --non-interactive  Alle Fragen automatisch mit 'Ja' beantworten"
+    T_AY="--assume-yes, --non-interactive  Paket- und Quellenfragen bestätigen (kein automatischer Neustart)"
     T_KFP="--keep-foreign-packages      Fremdpakete beibehalten"
     T_KER="--keep-external-repos        Externe Repositories beibehalten"
     T_NPN="--no-preserve-network        Netzwerk NICHT sichern/wiederherstellen"
-    T_SXF="--skip-xrdp-fix              xrdp/KDE Fix überspringen"
+    T_SXF="--xrdp-fix                   xrdp/KDE einrichten"
     T_DRY="--dry-run                    NUR anzeigen, nichts ändern"
     T_HELP="-h, --help                   Hilfe anzeigen"
     T_ERR="Fehler"
@@ -123,7 +125,6 @@ set_language_strings() {
     T_SPACE_OK="Freier Speicher:"
     T_PENDING="Prüfe ausstehende Konfigurationsänderungen..."
     T_PENDING_FOUND="Ausstehende Konfigurationsänderungen gefunden:"
-    T_RESOLVE_PENDING="Wende ausstehende Konfigurationsänderungen an..."
     T_NO_PENDING="Keine ausstehenden Konfigurationsänderungen."
     T_CUR_VER="Aktueller Debian-Codename:"
     T_TGT_VER="Ziel-Codename:"
@@ -132,8 +133,8 @@ set_language_strings() {
     T_TO="nach"
     T_CONN="Prüfe Erreichbarkeit der Debian-Server..."
     T_CONN_OK="Debian-Server erreichbar."
-    T_TGT_INVALID="Debian-Version '$TARGET_VERSION' ist ungültig/nicht verfügbar."
-    T_TGT_VALID="Debian-Version '$TARGET_VERSION' ist gültig."
+    T_TGT_INVALID="Ungültiges oder nicht verfügbares Debian-Ziel."
+    T_TGT_VALID="Gültiges Debian-Ziel."
     T_BKP_SOURCES="Sichere APT-Quellen..."
     T_BKP_DONE="Backup abgelegt unter:"
     T_UPDATE_SYS="Aktualisiere System & behebe Paketfehler..."
@@ -164,11 +165,12 @@ while [[ $# -gt 0 ]]; do
     --keep-foreign-packages) KEEP_FOREIGN_PACKAGES=true ;;
     --keep-external-repos) KEEP_EXTERNAL_REPOS=true ;;
     --no-preserve-network) PRESERVE_NETWORK=false ;;
+    --xrdp-fix) DO_XRDP_FIX=true ;;
     --skip-xrdp-fix) DO_XRDP_FIX=false ;;
     --dry-run) DRY_RUN=true ;;
     -h|--help)
-      select_language; set_language_strings
-      echo "$T_USAGE"; echo "$T_OPTIONS"
+      set_language_strings
+      echo "Debian Upgrade $VERSION"; echo "$T_USAGE"; echo "$T_OPTIONS"
       echo "  $T_AR"; echo "  $T_AY"; echo "  $T_KFP"; echo "  $T_KER"
       echo "  $T_NPN"; echo "  $T_SXF"; echo "  $T_DRY"; echo "  $T_HELP"
       exit 0
@@ -185,15 +187,14 @@ select_language; set_language_strings
 [ "$(id -u)" -eq 0 ] || { echo "$T_ROOT" >&2; exit 1; }
 
 LOGFILE="/var/log/debian-upgrade.log"
-mkdir -p "$(dirname "$LOGFILE")"
-log(){ echo "[$(date '+%F %T')] $*" | tee -a "$LOGFILE"; }
-
-LOCKFILE="/var/run/debian-upgrade.lock"
-if [ -f "$LOCKFILE" ] && kill -0 "$(cat "$LOCKFILE" 2>/dev/null)" 2>/dev/null; then
-  log "$T_ALREADY"; exit 1
+log(){
+  if $DRY_RUN; then printf '%s\n' "$*"
+  else echo "[$(date '+%F %T')] $*" | tee -a "$LOGFILE"; fi
+}
+if ! $DRY_RUN; then
+  exec 9>/run/lock/debian-upgrade.lock
+  flock -n 9 || { log "$T_ALREADY"; exit 1; }
 fi
-echo $$ > "$LOCKFILE"
-trap 'rm -f "$LOCKFILE"' EXIT
 
 run(){
   if $DRY_RUN; then log "[DRY] $*"; return 0; fi
@@ -201,48 +202,223 @@ run(){
 }
 
 ask_yn(){
-  local prompt="$1" default_no="${2:-true}"
+  local prompt="$1" ans=""
   if $ASSUME_YES; then echo "y"; return; fi
   read -r -p "$prompt" ans || true
   if [[ "$ans" =~ ^[YyJj]$ ]]; then echo "y"; else echo "n"; fi
 }
 
+# Read both APT formats. Validate every active Debian suite before replacing
+# any file. Keep disabled entries and third-party suites intact.
+apt_sources() {
+  python3 - /etc/apt "$CUR" "$TARGET" "$1" "$DRY_RUN" <<'PYAPT'
+import os, re, sys, tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+base, current, target, action, dry = sys.argv[1:]
+base = Path(base)
+paths = [base / 'sources.list']
+if (base / 'sources.list.d').exists():
+    paths.extend(sorted((base / 'sources.list.d').iterdir()))
+changes = {}
+main = False
+
+def official(uri):
+    host = urlsplit(uri).hostname or ''
+    return host == 'debian.org' or host.endswith('.debian.org')
+
+def suite(token, binary):
+    global main
+    name, separator, suffix = token.partition('-')
+    if name not in (current, 'stable', 'oldstable'):
+        sys.exit(f'Unexpected Debian suite {token} in {path}. Review sources first.')
+    if binary and not separator:
+        main = True
+    if action == 'switch':
+        return target + separator + suffix
+    if action == 'prepare':
+        return current + separator + suffix
+    return token
+
+def external(block):
+    if action == 'check':
+        print(path)
+    if action == 'disable':
+        return ''.join('# ' + line for line in block.splitlines(keepends=True))
+    return block
+
+def legacy(line):
+    if not line.strip() or line.lstrip().startswith('#'):
+        return line
+    entry = re.match(r'^(\s*deb(?:-src)?\s+(?:\[[^\]]+\]\s+)?(\S+)\s+)(\S+)', line)
+    if not entry:
+        sys.exit(f'Invalid APT entry in {path}')
+    if not official(entry[2]):
+        return external(line)
+    return entry[1] + suite(entry[3], line.split()[0] == 'deb') + line[entry.end():]
+
+def stanza(block):
+    lines = block.splitlines(keepends=True)
+    fields = {}
+    last = None
+    for i, line in enumerate(lines):
+        if line.startswith('#') or not line.strip():
+            continue
+        if line[0].isspace() and last:
+            fields[last].append(i)
+            continue
+        key, sep, _ = line.partition(':')
+        last = key.lower()
+        if not sep or last in fields:
+            sys.exit(f'Invalid field in {path}')
+        fields[last] = [i]
+    if not fields:
+        return block
+    def values(key):
+        indexes = fields.get(key, [])
+        return [v for j,i in enumerate(indexes)
+                for v in (lines[i] if j else lines[i].partition(':')[2]).split()]
+    if [v.lower() for v in values('enabled')] == ['no']:
+        return block
+    kinds = {official(uri) for uri in values('uris')}
+    if len(kinds) != 1 or not values('suites') or not values('types'):
+        sys.exit(f'Missing fields or mixed Debian and external URIs in {path}')
+    if False in kinds:
+        return external(block)
+    for j, i in enumerate(fields['suites']):
+        start = 0 if j else lines[i].index(':') + 1
+        lines[i] = lines[i][:start] + re.sub(r'\S+', lambda m: suite(m[0], 'deb' in values('types')), lines[i][start:])
+    return ''.join(lines)
+
+for path in paths:
+    if path.suffix not in ('.list', '.sources'):
+        continue
+    if path.is_symlink():
+        sys.exit(f'Review symlinked APT source first: {path}')
+    if path == base / 'sources.list' and not path.exists():
+        continue
+    old = path.read_text(encoding='utf-8')
+    if path.suffix == '.list':
+        new = ''.join(legacy(line) for line in old.splitlines(keepends=True))
+    else:
+        pieces = re.split(r'(\n[ \t]*\n)', old)
+        new = ''.join(piece if n % 2 else stanza(piece) for n, piece in enumerate(pieces))
+    if new != old:
+        changes[path] = new
+if not main:
+    sys.exit('No supported active Debian base suite. Check your APT configuration.')
+for path, text in changes.items():
+    print(f'{action} {path}')
+    if dry == 'true':
+        continue
+    st = path.stat()
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            out.write(text)
+            os.fchown(fd, st.st_uid, st.st_gid)
+            os.fchmod(fd, st.st_mode & 0o777)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+PYAPT
+}
+
 log "$T_START"
+# shellcheck disable=SC1091
+. /etc/os-release
+[[ "${ID:-}" == debian && "${VERSION_ID:-}" =~ ^[0-9]+$ && -n "${VERSION_CODENAME:-}" ]] ||
+  { log "$T_ERR: Debian required"; exit 1; }
+CUR="$VERSION_CODENAME"
+release="$TARGET_VERSION"
+[[ "$release" != auto ]] || release=stable
+[[ "$release" =~ ^[a-z]+$|^[0-9]+$ ]] || { log "$T_TGT_INVALID"; exit 1; }
+log "$T_CONN"
+metadata="$(curl -fsSL --proto '=https' --max-time 45 "https://deb.debian.org/debian/dists/$release/Release")" ||
+  { log "$T_TGT_INVALID $release"; exit 1; }
+TARGET="$(awk '/^Codename:/ {print $2}' <<< "$metadata")"
+major="$(awk '/^Version:/ {split($2,v,"."); print v[1]}' <<< "$metadata")"
+[[ "$TARGET" =~ ^[a-z]+$ && "$major" =~ ^[0-9]+$ ]] || { log "$T_TGT_INVALID $release"; exit 1; }
+log "$T_CONN_OK"
+log "$T_TGT_VALID $TARGET"
+log "$T_CUR_VER $CUR"
+log "$T_TGT_VER $TARGET"
+if [[ "$CUR" == "$TARGET" ]]; then log "$T_ALREADY_UPTODATE"; exit 0; fi
+(( major == VERSION_ID + 1 )) || { log "$T_ERR: $VERSION_ID -> $major. Upgrade one major release at a time."; exit 1; }
+log "$T_UPGRADE $CUR $T_TO $TARGET."
+log "$T_SPACE"
+free_bytes="$(df --output=avail -B1 / | tail -1)"
+if (( free_bytes < 5*1024*1024*1024 )); then log "$T_LOW_SPACE"; exit 1; fi
+log "$T_SPACE_OK $((free_bytes/1024/1024)) MiB"
+log "$T_CHECK_EXTERNAL"
+EXT_REPOS="$(apt_sources check)"
+disable_external=false
+if [[ -n "$EXT_REPOS" ]]; then
+  log "$T_EXTERNAL_FOUND"; log "$EXT_REPOS"
+  if ! $KEEP_EXTERNAL_REPOS && [[ "$(ask_yn "$T_DISABLE_EXTERNAL_PROMPT")" == y ]]; then
+    disable_external=true
+  elif $KEEP_EXTERNAL_REPOS; then
+    log "$T_KEEPING_EXTERNAL"
+  fi
+else
+  log "$T_NO_EXTERNAL"
+fi
+# Never replace a live config with a package candidate without a manual review.
+log "$T_PENDING"
+pending="$(find /etc -type f \( -name '*.dpkg-new' -o -name '*.ucf-dist' \) -print)"
+if [[ -n "$pending" ]]; then
+  log "$T_PENDING_FOUND"; log "$pending"
+  log "$T_WARN: Review these files before upgrading."
+  $DRY_RUN || exit 1
+else
+  log "$T_NO_PENDING"
+fi
 
-# ========= Network snapshot =========
-NET_BKP_DIR="/root/upgrade-backup-$(date +%Y%m%d%H%M%S)"
-run mkdir -p "$NET_BKP_DIR"
-log "$T_NET_SNAPSHOT"
+NET_BKP_DIR="/root/upgrade-backup-$(date +%Y%m%d%H%M%S)-$$"
+log "$T_BKP_SOURCES"
+run mkdir -m 700 "$NET_BKP_DIR"
+run cp -a /etc "$NET_BKP_DIR/etc"
+run dpkg --audit
+if ! $DRY_RUN; then log "$T_BKP_DONE $NET_BKP_DIR"; fi
+ACTIVE_IFACE=""
+if $PRESERVE_NETWORK; then
+  log "$T_NET_SNAPSHOT"
+  if systemctl is-active --quiet NetworkManager && systemctl is-active --quiet systemd-networkd; then
+    log "$T_NET_WARN_STACK"
+  fi
+  ACTIVE_IFACE="$(ip -o -4 route show default 2>/dev/null | awk 'NR==1 {print $5}' || true)"
+fi
+if $disable_external; then
+  log "$T_DISABLING_EXTERNAL"
+  apt_sources disable
+  if ! $DRY_RUN; then log "$T_DISABLED $EXT_REPOS"; fi
+fi
+apt_sources prepare
 
-ACTIVE_IFACE="$(ip -o -4 route show to default 2>/dev/null | awk '{print $5}' || true)"
-ACTIVE_IP="$(ip -o -4 addr show "$ACTIVE_IFACE" 2>/dev/null | awk '{print $4}' | head -n1 || true)"
-run cp -a /etc/network/interfaces "$NET_BKP_DIR/interfaces.bak" 2>/dev/null || true
-run cp -a /etc/network/interfaces.d "$NET_BKP_DIR/" 2>/dev/null || true
-run cp -a /etc/resolv.conf "$NET_BKP_DIR/" 2>/dev/null || true
-
-# Detect multiple stacks
-STACKS=0
-systemctl is-active --quiet systemd-networkd && STACKS=$((STACKS+1))
-systemctl is-active --quiet NetworkManager && STACKS=$((STACKS+1))
-[ -f /etc/network/interfaces ] && grep -q "iface" /etc/network/interfaces && STACKS=$((STACKS+1))
-[ $STACKS -gt 1 ] && log "$T_NET_WARN_STACK"
-
-# ========= Ensure SSH =========
+umask 022
 log "$T_SSH_ENSURE"
-run apt-get update -y
+run apt-get -o APT::Update::Error-Mode=any update
 run apt-get install -y openssh-server
 run systemctl enable --now ssh
 
 # ========= Foreign packages =========
 log "$T_CHECK_FOREIGN"
 run apt-get install -y aptitude
-FOREIGN="$(aptitude search '~i!~ODebian' -F '%p' || true)"
+FOREIGN=""
+if command -v aptitude >/dev/null; then
+  FOREIGN="$(aptitude search '~i!~ODebian' -F '%p' --disable-columns)"
+elif ! $DRY_RUN; then
+  exit 1
+fi
 if [ -n "$FOREIGN" ]; then
   log "$T_FOREIGN_FOUND"; log "$FOREIGN"
   if ! $KEEP_FOREIGN_PACKAGES; then
     if [ "$(ask_yn "$T_REMOVE_FOREIGN_PROMPT")" = "y" ]; then
       log "$T_REMOVING_FOREIGN"
-      run apt-get remove --purge -y $FOREIGN
+      mapfile -t packages <<< "$FOREIGN"
+      run apt-get remove --purge -y -- "${packages[@]}"
     else
       log "$T_WARN: foreign packages may impact the upgrade."
     fi
@@ -253,109 +429,22 @@ else
   log "$T_NO_FOREIGN"
 fi
 
-# ========= External repos =========
-log "$T_CHECK_EXTERNAL"
-EXT_REPOS=$(grep -rE '^(deb|deb-src) ' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null | \
-  grep -vE 'debian\.org|security\.debian\.org|ftp\.debian\.org|deb\.debian\.org' || true)
-if [ -n "$EXT_REPOS" ]; then
-  log "$T_EXTERNAL_FOUND"; log "$EXT_REPOS"
-  if ! $KEEP_EXTERNAL_REPOS; then
-    if [ "$(ask_yn "$T_DISABLE_EXTERNAL_PROMPT")" = "y" ]; then
-      log "$T_DISABLING_EXTERNAL"
-      while IFS= read -r line; do
-        f="${line%%:*}"
-        [ -f "$f" ] && run mv "$f" "${f}.disabled"
-        log "$T_DISABLED: $f"
-      done <<< "$EXT_REPOS"
-    else
-      log "$T_WARN: external repos kept."
-    fi
-  else
-    log "$T_KEEPING_EXTERNAL"
-  fi
-else
-  log "$T_NO_EXTERNAL"
-fi
-
-# ========= Space check =========
-log "$T_SPACE"
-FREE_GB=$(df --output=avail -BG / | tail -1 | tr -d 'G')
-if [ "${FREE_GB:-0}" -lt 5 ]; then log "$T_LOW_SPACE"; exit 1; fi
-log "$T_SPACE_OK ${FREE_GB}G"
-
-# ========= Pending configs =========
-log "$T_PENDING"
-PENDING=$(find /etc -name '*.dpkg-new' -o -name '*.ucf-dist' 2>/dev/null || true)
-if [ -n "$PENDING" ]; then
-  log "$T_PENDING_FOUND"; log "$PENDING"
-  if [ "$(ask_yn "$T_RESOLVE_PENDING [y/N]: ")" = "y" ] || $ASSUME_YES; then
-    for f in $PENDING; do
-      base="${f%.dpkg-new}"; base="${base%.ucf-dist}"
-      run mv "$f" "$base"
-      log "Updated: $base"
-    done
-  fi
-else
-  log "$T_NO_PENDING"
-fi
-
-# ========= Determine versions =========
-if ! command -v lsb_release >/dev/null 2>&1; then run apt-get install -y lsb-release; fi
-CUR=$(lsb_release -cs || echo "")
-TARGET="auto"
-
-detect_stable(){ curl -fsSL http://ftp.debian.org/debian/dists/stable/Release | awk '/^Codename:/{print $2}'; }
-if [ "$TARGET" = "auto" ]; then TARGET="$(detect_stable)"; fi
-
-log "$T_CUR_VER $CUR"
-log "$T_TGT_VER $TARGET"
-
-if [ "$CUR" = "$TARGET" ]; then log "$T_ALREADY_UPTODATE"; exit 0; fi
-log "$T_UPGRADE $CUR $T_TO $TARGET."
-
-# ========= Connectivity =========
-log "$T_CONN"
-if ! curl -sI http://deb.debian.org/ | grep -q "200 OK"; then
-  log "$T_ERR: deb.debian.org not reachable"; exit 1
-fi
-log "$T_CONN_OK"
-
-# ========= Validate target =========
-if ! curl -sI "http://ftp.debian.org/debian/dists/$TARGET/Release" | grep -q "200 OK"; then
-  log "$T_TGT_INVALID"; exit 1
-fi
-log "$T_TGT_VALID"
-
-# ========= Backups =========
-run mkdir -p "$NET_BKP_DIR/apt"
-log "$T_BKP_SOURCES"
-run cp -a /etc/apt/sources.list* "$NET_BKP_DIR/apt/" 2>/dev/null || true
-run cp -a /etc/apt/sources.list.d "$NET_BKP_DIR/apt/" 2>/dev/null || true
-log "$T_BKP_DONE $NET_BKP_DIR"
-
 # ========= Pre update fix =========
 log "$T_UPDATE_SYS"
-run apt-get update -y
+run apt-get -o APT::Update::Error-Mode=any update
 run apt-get -o Dpkg::Options::="--force-confold" upgrade -y
-run apt-get dist-upgrade -y || true
+run apt-get -o Dpkg::Options::="--force-confold" dist-upgrade -y
 run apt-get --fix-broken install -y
 run apt-get --purge autoremove -y
 run apt-get autoclean -y
 
-# ========= Switch sources (only current codename) =========
+# Validate again after package updates, then switch enabled Debian entries only.
 log "$T_UPD_SOURCES '$TARGET'..."
-for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
-  [ -f "$f" ] || continue
-  run cp -a "$f" "$f.bak.$(date +%s)"
-  # Replace exact codename or 'stable' pointing to old codename
-  run sed -i -E "s/(^deb(\-src)?[[:space:]].*[[:space:]])$CUR([[:space:]].*)/\1$TARGET\3/g" "$f"
-  # Also normalize 'stable' if esoteric mixes exist
-  run sed -i -E "s/(^deb(\-src)?[[:space:]].*[[:space:]])stable([[:space:]].*)/\1$TARGET\3/g" "$f"
-done
-log "$T_SOURCES_OK '$TARGET'."
+apt_sources switch
+if ! $DRY_RUN; then log "$T_SOURCES_OK '$TARGET'."; fi
 
 # ========= Upgrade =========
-run apt-get update -y
+run apt-get -o APT::Update::Error-Mode=any update
 
 log "$T_MIN_UPG"
 run apt-get -o Dpkg::Options::="--force-confold" upgrade -y
@@ -369,16 +458,17 @@ run apt-get autoclean -y
 # ========= Optional xrdp/KDE fix =========
 if $DO_XRDP_FIX; then
   log "$T_XRDP_FIX"
-  run apt-get install -y xrdp xorg dbus-x11 x11-xserver-utils || true
-  # try to detect KDE
-  if dpkg -l | grep -q plasma-desktop; then
-    # Set KDE X11 session for xrdp
-    if [ -n "${SUDO_USER:-}" ]; then HOME_DIR="$(getent passwd "$SUDO_USER" | cut -d: -f6)"; else HOME_DIR="/root"; fi
-    run bash -c "echo 'startplasma-x11' > '$HOME_DIR/.xsession'"
-    [ -n "${SUDO_USER:-}" ] && run chown "$SUDO_USER":"$SUDO_USER" "$HOME_DIR/.xsession" || true
+  run apt-get install -y xrdp xorg dbus-x11 x11-xserver-utils
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]] && command -v startplasma-x11 >/dev/null; then
+    # Create a per-user session only as that user. Preserve existing settings.
+    run runuser -u "$SUDO_USER" -- sh -c '
+      if [ ! -e "$HOME/.xsession" ] && [ ! -L "$HOME/.xsession" ]; then
+        set -C
+        echo startplasma-x11 > "$HOME/.xsession"
+      fi'
   fi
-  run adduser "${SUDO_USER:-$(whoami)}" ssl-cert || true
-  run systemctl enable --now xrdp || true
+  run adduser xrdp ssl-cert
+  run systemctl enable --now xrdp
 fi
 
 # ========= Network restore/ensure =========
@@ -393,19 +483,19 @@ if $PRESERVE_NETWORK; then
     log "$T_NET_UP $ACTIVE_IFACE"
   fi
   # If we had a static interfaces file before and it vanished, restore it
-  if [ -f "$NET_BKP_DIR/interfaces.bak" ] && [ ! -f /etc/network/interfaces ]; then
-    run cp -a "$NET_BKP_DIR/interfaces.bak" /etc/network/interfaces
+  if [ -f "$NET_BKP_DIR/etc/network/interfaces" ] && [ ! -f /etc/network/interfaces ]; then
+    run cp -a "$NET_BKP_DIR/etc/network/interfaces" /etc/network/interfaces
     run systemctl restart networking || true
   fi
 fi
 
 # ========= Finish / Reboot =========
-log "$T_DONE"
+if ! $DRY_RUN; then log "$T_DONE"; fi
 if $AUTO_REBOOT; then
-  log "$T_REBOOT"; $DRY_RUN || reboot
+  log "$T_REBOOT"; run reboot
 else
-  if [ "$(ask_yn "$T_PROMPT_REBOOT")" = "y" ]; then
-    log "$T_REBOOT"; $DRY_RUN || reboot
+  if ! $ASSUME_YES && [ "$(ask_yn "$T_PROMPT_REBOOT")" = "y" ]; then
+    log "$T_REBOOT"; run reboot
   else
     log "$T_REBOOT_LATER"
   fi
